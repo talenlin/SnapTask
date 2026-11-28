@@ -50,22 +50,30 @@ pub(crate) struct PreparedUserSyncCreate {
     payload:Value,
 }
 pub(crate) fn prepare_user_sync_create(config:&FeishuConfig,token:&str,read:&SyncInspection,content:&Value,status:&str)->Result<PreparedUserSyncCreate,String>{
+    prepare_user_sync_create_at(API_ROOT,config,token,read,content,status)
+}
+fn prepare_user_sync_create_at(root:&str,config:&FeishuConfig,token:&str,read:&SyncInspection,content:&Value,status:&str)->Result<PreparedUserSyncCreate,String>{
     sync_inspect::validate_target(config)?;
     if token.is_empty()||!read.complete||!read.read_only||read.app_id!=config.app_id||read.app_token!=config.app_token||read.table_id!=config.table_id
         ||!read.subject_id.strip_prefix(&format!("{}:",config.app_id)).is_some_and(|v|!v.is_empty()) {return Err("飞书身份或目标未核实，不能自动新增".into());}
     let expected=match content.get("progress").and_then(Value::as_u64){Some(0)=>"未开始",Some(100)=>"已完成",Some(1..=99)=>"进行中",_=>return Err("任务进度无效".into())};
     if status!=expected {return Err("状态与进度不一致".into());}
-    let schema=list_field_items(config,token)?;
+    let schema=list_field_items_at(root,&config.app_token,&config.table_id,token)?;
     Ok(PreparedUserSyncCreate{config:config.clone(),token:token.into(),payload:sync_payload(&schema,content,status)?})
 }
 // The caller has already durably marked the create as possibly sent. Any error
 // here leaves that journal uncertain, including a lost response or missing ID.
 pub(crate) fn send_user_sync_create(prepared:PreparedUserSyncCreate)->Result<String,String>{
-    let response=client()?.post(format!("{API_ROOT}/bitable/v1/apps/{}/tables/{}/records",prepared.config.app_token,prepared.config.table_id))
+    send_user_sync_create_at(API_ROOT,prepared)
+}
+fn send_user_sync_create_at(root:&str,prepared:PreparedUserSyncCreate)->Result<String,String>{
+    let response=client()?.post(format!("{root}/bitable/v1/apps/{}/tables/{}/records",prepared.config.app_token,prepared.config.table_id))
         .bearer_auth(&prepared.token).json(&prepared.payload).send()
         .map_err(|_|"新增请求结果未确认，已停止自动重发".to_string())?;
-    let data:RecordMutationData=parse_api_response(response,"新增任务")?;
-    data.record.map(|r|r.record_id).filter(|id|!id.is_empty()).ok_or("新增响应没有记录编号，已停止自动重发".into())
+    let data:Value=parse_api_response(response,"新增任务")?;
+    data.get("record").and_then(|v|v.get("record_id")).and_then(Value::as_str)
+        .filter(|id|!id.is_empty()&&id.chars().all(|c|c.is_ascii_alphanumeric()))
+        .map(str::to_owned).ok_or("新增响应没有有效记录编号，已停止自动重发".into())
 }
 
 fn allowed_target(config:&FeishuConfig)->bool {
@@ -226,6 +234,43 @@ pub(super) fn attempt_sync_update_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn automatic_create_sends_one_complete_record_and_requires_a_record_id() {
+        let config=FeishuConfig{app_id:"cli_auto_transport".into(),app_token:"base_auto_transport".into(),table_id:"tbl_auto_transport".into(),secret_configured:false};
+        let read=SyncInspection{read_only:true,complete:true,account_name:"synthetic".into(),subject_id:"cli_auto_transport:user_a".into(),
+            app_id:config.app_id.clone(),app_token:config.app_token.clone(),table_id:config.table_id.clone(),checked_at:1800000000000,
+            conditional_write_verified:false,warnings:vec![],records:vec![]};
+        let content=json!({"title":"Example task","detail":"Generic notes","progress":42,"quadrant":"in","today":true,"startDate":null,"plannedDate":"2026-11-28"});
+        let schema=json!({"code":0,"msg":"ok","data":{"has_more":false,"items":[{"field_name":"任务名称","type":1},{"field_name":"任务详情","type":1},
+            {"field_name":"进度","type":2,"property":{"formatter":"0%"}},{"field_name":"任务类别","type":3},{"field_name":"今日必完成","type":7},
+            {"field_name":"开始日期","type":5},{"field_name":"计划完成日期","type":5},{"field_name":"状态","type":3}]}});
+        let (root,server)=sync_inspect::tests::fault_server(vec![(200,Some(schema.to_string())),(200,Some(json!({"code":0,"msg":"ok","data":{"record":{"record_id":"recCreated"}}}).to_string()))]);
+        let prepared=prepare_user_sync_create_at(&root,&config,"synthetic-token",&read,&content,"进行中").unwrap();
+        assert_eq!(send_user_sync_create_at(&root,prepared).unwrap(),"recCreated");
+        let requests=server.join().unwrap();
+        assert_eq!(requests.len(),2);
+        assert!(requests[0].starts_with("GET "));
+        assert!(requests[1].starts_with("POST /bitable/v1/apps/base_auto_transport/tables/tbl_auto_transport/records "));
+        assert!(requests[1].contains("\"进度\":0.42"));
+        assert!(requests[1].contains("\"任务名称\":\"Example task\""));
+    }
+    #[test]
+    fn automatic_create_lost_response_does_not_get_a_success_id() {
+        let config=FeishuConfig{app_id:"cli_auto_transport".into(),app_token:"base_auto_transport".into(),table_id:"tbl_auto_transport".into(),secret_configured:false};
+        let read=SyncInspection{read_only:true,complete:true,account_name:"synthetic".into(),subject_id:"cli_auto_transport:user_a".into(),
+            app_id:config.app_id.clone(),app_token:config.app_token.clone(),table_id:config.table_id.clone(),checked_at:1800000000000,
+            conditional_write_verified:false,warnings:vec![],records:vec![]};
+        let content=json!({"title":"Example task","detail":"Generic notes","progress":42,"quadrant":"in","today":true,"startDate":null,"plannedDate":null});
+        let schema=json!({"code":0,"msg":"ok","data":{"has_more":false,"items":[{"field_name":"任务名称","type":1},{"field_name":"任务详情","type":1},
+            {"field_name":"进度","type":2},{"field_name":"任务类别","type":3},{"field_name":"今日必完成","type":7},
+            {"field_name":"开始日期","type":5},{"field_name":"计划完成日期","type":5},{"field_name":"状态","type":3}]}});
+        let (root,server)=sync_inspect::tests::fault_server(vec![(200,Some(schema.to_string())),(200,None)]);
+        let prepared=prepare_user_sync_create_at(&root,&config,"synthetic-token",&read,&content,"进行中").unwrap();
+        assert!(send_user_sync_create_at(&root,prepared).is_err());
+        let requests=server.join().unwrap();
+        assert_eq!(requests.len(),2);
+        assert!(requests[1].starts_with("POST "));
+    }
     #[test]
     fn formal_restore_preserves_previewed_manual_status_without_loosening_normal_upload_status() {
         let config=FeishuConfig{app_id:"cli_restore_transport".into(),app_token:"base_restore".into(),table_id:"tbl_restore".into(),secret_configured:false};

@@ -266,7 +266,7 @@ function renderPlanSummary(tasks) {
   const open=el('button','查看此月计划 →','calendar-open');open.type='button';open.disabled=busy;open.onclick=()=>switchView('calendar');card.append(open);
   const m=metrics(tasks),summary=el('section',undefined,'plan-progress');summary.append(el('p','当前筛选 · 平均进度'));
   const value=el('strong',tasks.length?String(m.averageProgress):'—');if(tasks.length)value.append(el('small','%'));summary.append(value,el('span',`${m.total} 项任务 · ${m.done} 项已完成`));
-  const bar=el('progress');bar.max=100;bar.value=m.averageProgress;bar.setAttribute('aria-label',tasks.length?`当前筛选平均进度 ${m.averageProgress}%`:'当前筛选暂无任务');summary.append(bar,el('p','本地保存，云端同步由你确认。'));root.append(card,summary);
+  const bar=el('progress');bar.max=100;bar.value=m.averageProgress;bar.setAttribute('aria-label',tasks.length?`当前筛选平均进度 ${m.averageProgress}%`:'当前筛选暂无任务');summary.append(bar,el('p','本地保存；后台上传可在飞书同步中开启。'));root.append(card,summary);
 }
 function calendarTask(task) {
   const button=el('button',task.title,'calendar-task');button.type='button';button.dataset.taskId=task.id;button.dataset.status=task.progress===100?'done':task.progress===0?'todo':'doing';

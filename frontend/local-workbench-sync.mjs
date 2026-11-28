@@ -431,7 +431,7 @@ export function initSyncPreview({invoke,listen,canOpen,isDemo,canInspectCloud=()
         onInvalidate:()=>{viewGeneration++;loader.cancel();savedNotice='';$('sync-content').replaceChildren();$('sync-primary').replaceChildren();$('sync-advanced').hidden=true;$('sync-identity').textContent='';status('连接设置已变化；请手动重新读取飞书任务。');}});}
     return cloudSettings;
   }
-  function invalidateConnection(message='账号或目标连接可能已变化；旧预览已清除。请关闭后重新打开同步面板，再手动检查；不会自动同步。') {
+  function invalidateConnection(message='账号或目标连接可能已变化；旧预览已清除。请关闭后重新打开同步面板，再手动检查；后台上传状态请在连接设置核对。') {
     viewGeneration++;loader.cancel();savedNotice='';cloudSettings?.cancel();
     activeBatchStop?.();
     $('sync-cloud-check').disabled=true;$('sync-content').replaceChildren();$('sync-primary').replaceChildren();$('sync-advanced').hidden=true;
@@ -446,7 +446,7 @@ export function initSyncPreview({invoke,listen,canOpen,isDemo,canInspectCloud=()
     $('sync-cloud-check').disabled=!canInspectCloud();
     $('sync-cloud-check').textContent=isDemo()&&canInspectCloud()?'检查隔离测试表（只读）':'读取飞书任务（只读）';
     $('sync-cloud-hint').textContent=canInspectCloud()
-      ? (isDemo()?'仅用于隔离验收；读取不会写入。':'本次仅读取。导入、更新或上传均需单独确认。')
+      ? (isDemo()?'仅用于隔离验收；读取不会写入。':'本次仅读取；手动导入或上传需单独确认。后台上传由连接设置控制。')
       :'当前构建没有云端读取能力。';
     panel.showModal();$('sync-example').hidden=!isDemo();
     if(isDemo()){$('sync-example').focus();loader.load('local_sync_demo',assertDemo);}
