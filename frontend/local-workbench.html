@@ -14,7 +14,7 @@
     <div class="workspace-content-head"><h2 id="work-area-title">我的任务</h2><section id="overview" class="overview" aria-label="任务概览"></section></div>
     <p id="message" role="status" aria-live="polite">正在读取本地任务…</p>
     <div class="work-area"><section id="content" aria-label="任务内容" aria-busy="true"></section><aside id="plan-summary" class="plan-summary" aria-label="计划日历与当前筛选进度" hidden></aside></div>
-    <details class="storage-details"><summary>数据存储说明</summary><footer id="storage-note">任务保存在独立的本地数据库中；不会自动导入或同步云端任务。关闭窗口后仍会保留。</footer></details>
+    <details class="storage-details"><summary>数据存储说明</summary><footer id="storage-note">任务先保存在独立的本地数据库中；飞书后台上传可在同步设置开启，云端任务不会自动导入。关闭窗口后仍会保留。</footer></details>
   </main>
   </div>
   <dialog id="editor" aria-labelledby="editor-title">
@@ -78,7 +78,7 @@
     <div class="dialog-head"><div><p class="eyebrow">本地工作台</p><h2 id="shortcut-title">设置</h2></div><button id="shortcut-close" type="button">关闭</button></div>
     <section class="appearance-settings" aria-label="外观设置"><h3>外观主题</h3><label>配色<select data-theme-select><option value="dark">石墨蓝 · 默认深色</option><option value="light">瓷白蓝 · 可选浅色</option></select></label><p data-theme-status role="status"></p><p class="hint">工作台和任务浮窗共用此选择；与下方快捷键草稿分别保存，不影响任务或同步设置。</p></section>
     <section class="appearance-settings" aria-label="输入法接口设置">
-      <h3>输入法接口</h3><p class="hint">默认关闭。开启后只接收本机请求，更新本地任务；不会自动写入飞书。</p>
+      <h3>输入法接口</h3><p class="hint">默认关闭。开启后只接收本机请求，先更新本地任务；如果另外开启了飞书后台上传，符合条件的任务会随后同步。</p>
       <div class="dialog-actions"><button id="ime-toggle" type="button">开启接口</button><button id="ime-rotate" type="button" disabled>重新生成令牌</button></div>
       <p id="ime-status" role="status"></p><p id="ime-address" class="hint"></p>
       <label id="ime-token-wrap" hidden>连接令牌（仅此次显示，请复制到输入法）<textarea id="ime-token" readonly rows="2" spellcheck="false"></textarea></label>

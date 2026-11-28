@@ -15,7 +15,7 @@ mod sync_inspect;
 pub use sync_inspect::{inspect as inspect_sync_with_user_token, SyncInspection, SyncRecordTime};
 #[path = "feishu_sync_upload.rs"]
 mod sync_upload;
-pub(crate) use sync_upload::{prepare_user_sync_update,prepare_user_sync_restore,send_user_sync_update};
+pub(crate) use sync_upload::{prepare_user_sync_update,prepare_user_sync_restore,send_user_sync_update,prepare_user_sync_create,send_user_sync_create};
 #[cfg(any(all(feature = "local-workbench-acceptance", feature = "feishu-template-v2-acceptance"),all(test,feature="feishu-direct-account-acceptance")))]
 pub use sync_upload::{prepare_sync_update, send_sync_update};
 #[cfg(all(feature = "local-workbench-acceptance", feature = "feishu-template-v2-acceptance"))]

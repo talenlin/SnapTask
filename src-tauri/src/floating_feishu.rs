@@ -11,6 +11,8 @@ pub(crate) struct State {
 pub(crate) struct UndoReceipt {
     intent_id: i64,
     context_version: u64,
+    #[serde(default)]
+    local: bool,
 }
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -206,6 +208,7 @@ fn read(app: &AppHandle) -> Result<Read, String> {
         }
         Ok(())
     })?;
+    state.storage.lock().map_err(|_|"本地设置繁忙")?.set_floating_subject(&scope(&config),&inspection.subject_id)?;
     Ok(Read {
         config,
         token,
@@ -222,6 +225,95 @@ fn recheck(before: &Read, after: &Read) -> Result<(), String> {
         return Err("飞书账号、授权或目标已变化，旧确认失效；未发送请求".into());
     }
     Ok(())
+}
+fn local_write_verified(write:&storage::floating_local::FloatingLocalWrite,tasks:&[Task])->Option<Task>{
+    let record_id=write.cloud_id.as_deref().or_else(||write.base.as_ref().map(|t|t.id.as_str()))?;
+    tasks.iter().find(|task|task.id==record_id
+        &&task.title==write.desired.title&&task.detail==write.desired.detail
+        &&task.progress==write.desired.progress&&task.status==write.desired.status
+        &&task.quadrant==write.desired.quadrant&&task.today==write.desired.today
+        &&task.planned_date==write.desired.planned_date).cloned()
+}
+fn local_write_request(write:&storage::floating_local::FloatingLocalWrite)->Result<FeishuWriteRequest,String>{
+    let input=ConfirmInput{
+        task_id:write.base.as_ref().map(|task|task.id.clone()),
+        temporary_title:Some(write.desired.title.clone()),
+        description:write.desired.detail.clone(),progress:write.desired.progress,
+        quadrant:Some(write.desired.quadrant.clone()),today:write.desired.today,
+        change_planned_date:write.base.as_ref().map_or(true,|task|task.planned_date!=write.desired.planned_date),
+        planned_date:write.desired.planned_date.clone(),
+        expected_title:write.base.as_ref().map(|task|task.title.clone()),
+        expected_progress:write.base.as_ref().map(|task|task.progress),
+        expected_status:write.base.as_ref().map(|task|task.status.clone()),
+        expected_planned_date_known:write.base.is_some(),
+        expected_planned_date:write.base.as_ref().and_then(|task|task.planned_date.clone()),
+    };
+    build_feishu_write_request(&input)
+}
+pub(crate) fn flush_local(app:&AppHandle)->Result<usize,String>{
+    if !enabled(&app.config().identifier){return Ok(0);}
+    let state=app.state::<AppState>();
+    let target={
+        let storage=state.storage.lock().map_err(|_|"本地任务繁忙")?;
+        if active_task_source(&storage)?!="feishu" {return Ok(0);}
+        scope(&local_feishu_target(&storage)?)
+    };
+    let queue={let storage=state.storage.lock().map_err(|_|"本地任务繁忙")?;
+        if storage.floating_local_attention(&target)?>0{return Ok(0);}
+        storage.floating_local_queued(&target)?};
+    if queue.is_empty(){return Ok(0);}
+    let mut completed=0;
+    for mut write in queue.into_iter().take(1) {
+        let before=read(app)?;
+        if scope(&before.config)!=write.target {break;}
+        if !write.subject.is_empty()&&write.subject!=before.inspection.subject_id {
+            state.storage.lock().map_err(|_|"本地任务繁忙")?.floating_local_mark(write.id,"conflict",None,Some(&write))?;
+            return Err("飞书账号已变化，待上传任务保留在本地；请核对连接".into());
+        }
+        if write.subject.is_empty(){
+            state.storage.lock().map_err(|_|"本地任务繁忙")?.floating_local_bind_subject(write.id,&before.inspection.subject_id)?;
+            write.subject=before.inspection.subject_id.clone();
+        }
+        if let Some(base)=&write.base {
+            let current=before.tasks.iter().find(|t|t.id==base.id);
+            if !current.is_some_and(|task|same(task,base)){
+                state.storage.lock().map_err(|_|"本地任务繁忙")?.floating_local_mark(write.id,"conflict",None,Some(&write))?;
+                return Err("飞书任务已变化，本地修改已保留；后台没有覆盖云端".into());
+            }
+        }
+        let prepared=feishu::prepare_floating_mutation(&before.config,&before.token,&before.inspection,local_write_request(&write)?)?;
+        state.storage.lock().map_err(|_|"本地任务繁忙")?.floating_local_mark(write.id,"uncertain",write.base.as_ref().map(|task|task.id.as_str()),Some(&write))?;
+        let local=app.state::<local_workbench::LocalWorkspaceState>();
+        let sent=local.with_feishu_context(before.version,||Ok(feishu::send_floating_mutation(prepared)));
+        match sent {
+            Err(error)=>{state.storage.lock().map_err(|_|"本地任务繁忙")?.floating_local_mark(write.id,"blocked",None,None)?;return Err(format!("连接已变化，未发出飞书写入：{error}"));}
+            Ok(Err(error)) if error.definite=>{
+                let next=if error.message.contains("91403")||error.message.contains("401")||error.message.contains("403"){"blocked"}else{"queued"};
+                state.storage.lock().map_err(|_|"本地任务繁忙")?.floating_local_mark(write.id,next,None,None)?;
+                return Err(error.message);
+            }
+            Ok(Err(error))=>return Err(error.message),
+            Ok(Ok(created))=>{
+                if write.base.is_none(){
+                    let id=created.ok_or("飞书新增响应缺少记录编号，已停止自动重发")?;
+                    state.storage.lock().map_err(|_|"本地任务繁忙")?.floating_local_mark(write.id,"uncertain",Some(&id),None)?;
+                    write.cloud_id=Some(id);
+                }
+            }
+        }
+        let after=read(app)?;
+        recheck(&before,&after)?;
+        let verified=local_write_verified(&write,&after.tasks).ok_or("飞书写入读回不一致；本地记录已保留，后台不会重发")?;
+        {
+            let mut storage=state.storage.lock().map_err(|_|"本地任务繁忙")?;
+            storage.complete_floating_local(write.id,&verified)?;
+            storage.replace_remote_tasks(&after.tasks,"feishu")?;
+        }
+        completed+=1;
+        state.floating_sync_requested.store(true,Ordering::Release);
+        let _=app.emit("floating-sync-complete",completed);
+    }
+    Ok(completed)
 }
 fn ask(window: &WebviewWindow, read: &Read, input: &ConfirmInput, undo: bool) -> bool {
     let action = if undo {
@@ -271,6 +363,38 @@ fn prepare(app: &AppHandle, input: &ConfirmInput) -> Result<Read, String> {
     Ok(before)
 }
 pub(crate) fn confirm(
+    _window:&WebviewWindow,
+    app:&AppHandle,
+    input:ConfirmInput,
+    habit:Option<HabitLearningInput>,
+) -> Result<Confirmation,String> {
+    if !enabled(&app.config().identifier) {return Err("当前不是正式浮窗写入入口".into());}
+    validate_confirm_input(&input)?;
+    if let Some(h)=&habit {
+        if h.phrase.trim().chars().count()<2||!["alias","correction","task_type"].contains(&h.kind.as_str())||(h.kind=="task_type"&&input.task_id.is_some()) {return Err("习惯类型或内容无效".into());}
+    }
+    let state=app.state::<AppState>();
+    let local=app.state::<local_workbench::LocalWorkspaceState>();
+    let version=local.feishu_context_version()?;
+    let (write,habit_saved,habit_warning)={
+        let mut storage=state.storage.lock().map_err(|_|"本地数据繁忙")?;
+        if active_task_source(&storage)?!="feishu" {return Err("当前数据源不是飞书".into());}
+        let config=local_feishu_target(&storage)?;
+        if config.app_id.is_empty()||config.app_token.is_empty()||config.table_id.is_empty(){return Err("请先设置飞书连接".into());}
+        let write=storage.enqueue_floating_local(&input,&scope(&config))?;
+        let saved=if let Some(h)=habit {
+            let result=if h.kind=="task_type" {storage.save_task_type_habit(&h.phrase,&write.desired.title,&write.desired.quadrant).map(|_|())}
+            else {storage.save_habit(&h.phrase,&write.desired,&h.kind).map(|_|())};
+            result.map(|_|(true,None)).unwrap_or_else(|e|(false,Some(e)))
+        }else{(false,None)};
+        (write,saved.0,saved.1)
+    };
+    state.floating_sync_requested.store(true,Ordering::Release);
+    Ok(Confirmation{result:ConfirmResult{task:Some(write.desired),synced:false,queued:true,habit_saved,habit_warning},undo_receipt:UndoReceipt{intent_id:write.id,context_version:version,local:true}})
+}
+
+#[allow(dead_code)]
+fn confirm_immediate(
     window: &WebviewWindow,
     app: &AppHandle,
     input: ConfirmInput,
@@ -384,6 +508,7 @@ pub(crate) fn confirm(
         undo_receipt: UndoReceipt {
             intent_id: intent.id,
             context_version: current.version,
+            local:false,
         },
     })
 }
@@ -394,6 +519,19 @@ pub(crate) fn reconcile(app: &AppHandle) -> Result<Reconciliation, String> {
         .try_lock()
         .map_err(|_| "有写入正在处理中")?;
     let r = read(app)?;
+    let local_pending=state.storage.lock().map_err(|_|"本地任务繁忙")?.floating_local_uncertain(&scope(&r.config))?;
+    if !local_pending.is_empty() {
+        let mut resolved=0;
+        for write in &local_pending {
+            if write.subject!=r.inspection.subject_id {continue;}
+            if let Some(task)=local_write_verified(write,&r.tasks) {
+                state.storage.lock().map_err(|_|"本地任务繁忙")?.complete_floating_local(write.id,&task)?;
+                resolved+=1;
+            }
+        }
+        if resolved>0 {state.storage.lock().map_err(|_|"本地任务繁忙")?.replace_remote_tasks(&r.tasks,"feishu")?;}
+        return Ok(Reconciliation{message:format!("只读核实完成：确认 {resolved} 项，仍有 {} 项待核实；没有重发飞书请求",local_pending.len()-resolved),undo_receipt:None});
+    }
     let pending = state
         .floating
         .pending(&scope(&r.config), &r.inspection.subject_id)?;
@@ -431,6 +569,7 @@ pub(crate) fn reconcile(app: &AppHandle) -> Result<Reconciliation, String> {
             .map(|i| UndoReceipt {
                 intent_id: i.id,
                 context_version: r.version,
+                local:false,
             })
     } else {
         None
@@ -505,6 +644,15 @@ pub(crate) fn undo(
     app: &AppHandle,
     receipt: UndoReceipt,
 ) -> Result<UndoResult, String> {
+    if receipt.local {
+        let state=app.state::<AppState>();
+        let _guard=state.write_lock.try_lock().map_err(|_|"有写入正在处理中")?;
+        let local=app.state::<local_workbench::LocalWorkspaceState>();
+        if receipt.context_version!=local.feishu_context_version()? {return Err("飞书连接已变化，旧撤销入口失效".into());}
+        let mut storage=state.storage.lock().map_err(|_|"本地数据繁忙")?;
+        let target=scope(&local_feishu_target(&storage)?);
+        return storage.undo_floating_queued(receipt.intent_id,&target);
+    }
     let state = app.state::<AppState>();
     let _guard = state
         .write_lock
@@ -627,6 +775,7 @@ mod tests {
         let receipt = UndoReceipt {
             intent_id: 7,
             context_version: 3,
+            local:false,
         };
         assert!(check_receipt(&receipt, 3, 7).is_ok());
         assert!(check_receipt(&receipt, 4, 7).is_err());

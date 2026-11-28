@@ -386,6 +386,9 @@ impl LocalWorkspace {
         let protection_path = protection_dir.join(format!("before-restore-{nonce}.json"));
         write_new(&protection_path, &current)?;
         sync_preview::invalidate_batches_for_restore(&tx)?;
+        // A restore revokes unattended uploads. Keep possibly-sent creates as evidence.
+        tx.execute("UPDATE local_auto_scope SET scope=NULL WHERE id=1",[]).map_err(error)?;
+        tx.execute("UPDATE local_auto_creates SET state=CASE WHEN state='uncertain' THEN 'restoreReview' ELSE 'invalidated' END WHERE state IN ('queued','uncertain','blocked')",[]).map_err(error)?;
         // One transaction replaces only this local workspace; cloud DB is never opened.
         tx.execute("DELETE FROM local_history", []).map_err(error)?;
         tx.execute("DELETE FROM local_tasks", []).map_err(error)?;

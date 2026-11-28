@@ -1,4 +1,4 @@
-// Explicit single-record synchronization; cloud writes never run from inspection.
+// Manual import and conflict resolution; the separate local-first worker handles opted-in uploads.
 import {renderBatchPreview,runBatchQueue} from './local-sync-batch.mjs';
 import {initIsolatedAuth} from './local-isolated-auth.mjs';
 import {initCloudSettings} from './local-workbench-cloud-settings.mjs';

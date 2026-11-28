@@ -1,6 +1,6 @@
 [package]
 name = "snaptask"
-version = "0.2.2"
+version = "0.2.3"
 description = "SnapTask: a local-first Windows task workbench with quick capture and optional Feishu sync"
 authors = ["SnapTask contributors"]
 edition = "2021"

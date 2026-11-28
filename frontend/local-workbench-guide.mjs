@@ -17,7 +17,7 @@ export const GUIDE_TRACKS={
     {id:'undo',...main('#undo','改错了可以撤销','默认 Ctrl+Z 撤销任务操作；输入文字时优先撤销输入。可在“设置 · 快捷键”修改按键。',{nextLabel:'完成本地引导'})},
   ],
   sync:[
-    {id:'sync-entry',...main('#sync-button','需要云端时再打开这里','飞书是可选项。点击打开同步面板，只读取本地保存的连接状态，不会自动同步。',{clickTarget:'#sync-button',clickNext:'connection',clickWhen:doc=>doc.querySelector('#sync-panel').open,next:'backup-entry',nextLabel:'稍后连接'})},
+    {id:'sync-entry',...main('#sync-button','需要云端时再打开这里','飞书是可选项。先连接并核实账号，再按需开启后台上传；云端记录导入本地仍需你确认。',{clickTarget:'#sync-button',clickNext:'connection',clickWhen:doc=>doc.querySelector('#sync-panel').open,next:'backup-entry',nextLabel:'稍后连接'})},
     {id:'connection',...syncField('[data-coach="cloud-setup"]','先初始化或核对飞书连接','点击真实按钮进入主 App 的飞书连接流程。请用飞书身份而非豆包账号；在该页面点“连接步骤提示”可继续跟随控件。')},
     {id:'access',...syncField('[data-coach="cloud-access"]','云端访问由你手动开启','先核对连接的目标表。按钮不可用时先配置连接；开启开关本身不会读任务或执行上传。')},
     {id:'check',...syncField('#sync-cloud-check','手动检查实际账号和差异','由你点击检查，才只读获取飞书任务。连接配置、浏览器账号与实际授权身份可能不同，请以检查结果为准。')},

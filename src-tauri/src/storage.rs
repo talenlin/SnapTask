@@ -8,6 +8,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::retrieval::{self, AiContext};
+#[path="storage_floating_local.rs"]
+pub(crate) mod floating_local;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -220,6 +222,7 @@ impl Storage {
         let connection = Connection::open(path)?;
         connection.execute_batch(
             "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=FULL;
              PRAGMA foreign_keys=ON;
              CREATE TABLE IF NOT EXISTS tasks (
                id TEXT PRIMARY KEY,
@@ -278,7 +281,18 @@ impl Storage {
                last_error TEXT NOT NULL DEFAULT '',
                created_at INTEGER NOT NULL,
                updated_at INTEGER NOT NULL
-             );"
+             );
+             CREATE TABLE IF NOT EXISTS floating_local_writes (
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               target TEXT NOT NULL,
+               subject TEXT NOT NULL DEFAULT '',
+               local_id TEXT NOT NULL,
+               state TEXT NOT NULL,
+               body TEXT NOT NULL,
+               cloud_id TEXT,
+               created_at INTEGER NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS floating_local_writes_scope ON floating_local_writes(target,state,id);"
         )?;
         let has_source = table_has_column(&connection, "tasks", "source")?;
         if !has_source {
@@ -407,6 +421,7 @@ impl Storage {
             .prepare(
                 "SELECT id,title,detail,progress,quadrant,status,today,planned_date,updated_at
                  FROM tasks WHERE status != '已完成'
+                   AND (source!='feishu-local' OR (SELECT value FROM app_settings WHERE key='task_source.active')='feishu')
                    AND NOT EXISTS(SELECT 1 FROM floating_hidden_tasks h WHERE h.connection_key=?1 AND h.task_id=tasks.id)
                  ORDER BY CASE
                      WHEN planned_date IS NOT NULL AND planned_date < date('now','localtime') THEN 0
@@ -493,6 +508,7 @@ impl Storage {
             )
             .map_err(|error| error.to_string())?;
         for task in tasks {
+            if transaction.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?1 AND source='feishu-local')",[&task.id],|r|r.get::<_,i64>(0)).map_err(|error|error.to_string())? != 0 { continue; }
             transaction
                 .execute(
                     "INSERT INTO tasks
@@ -1413,6 +1429,7 @@ impl Storage {
             .prepare(
                 "SELECT id,title,detail,progress,quadrant,status,today,planned_date,updated_at
                  FROM tasks WHERE status != '已完成'
+                   AND (source!='feishu-local' OR (SELECT value FROM app_settings WHERE key='task_source.active')='feishu')
                  ORDER BY CASE
                      WHEN planned_date IS NOT NULL AND planned_date < date('now','localtime') THEN 0
                      WHEN planned_date IS NOT NULL AND planned_date <= date('now','localtime','+3 day') THEN 1

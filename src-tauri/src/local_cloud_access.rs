@@ -42,6 +42,25 @@ impl CloudAccess {
         db.execute("INSERT INTO cloud_access(target,enabled) VALUES(?1,?2) ON CONFLICT(target) DO UPDATE SET enabled=excluded.enabled", rusqlite::params![target, i64::from(enabled)]).map_err(|_| "无法保存本地云端访问开关")?;
         Ok(())
     }
+    pub fn auto_enabled(&self, target: &str) -> Result<bool, String> {
+        let _guard = self.gate.lock().map_err(|_| "云端访问开关繁忙")?;
+        if !self.enabled_unlocked(target)? { return Ok(false); }
+        let db = Connection::open(&self.path).map_err(|_| "无法读取自动同步设置")?;
+        let exists:i64=db.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='cloud_auto_sync'",[],|r|r.get(0)).map_err(|_|"无法核对自动同步设置")?;
+        if exists==0{return Ok(false);}
+        let value: Option<i64> = db.query_row(
+            "SELECT enabled FROM cloud_auto_sync WHERE target=?1", [target], |r| r.get(0)
+        ).optional().map_err(|_| "无法读取自动同步设置")?;
+        Ok(value == Some(1))
+    }
+    pub fn set_auto_enabled(&self, target: &str, enabled: bool) -> Result<(), String> {
+        let _guard = self.gate.lock().map_err(|_| "云端访问开关繁忙")?;
+        if enabled && !self.enabled_unlocked(target)? { return Err("请先开启当前飞书表的云端访问".into()); }
+        let db = Connection::open(&self.path).map_err(|_| "无法保存自动同步设置")?;
+        db.execute_batch("CREATE TABLE IF NOT EXISTS cloud_auto_sync(target TEXT PRIMARY KEY,enabled INTEGER NOT NULL CHECK(enabled IN (0,1)))").map_err(|_| "无法保存自动同步设置")?;
+        db.execute("INSERT INTO cloud_auto_sync(target,enabled) VALUES(?1,?2) ON CONFLICT(target) DO UPDATE SET enabled=excluded.enabled", rusqlite::params![target, i64::from(enabled)]).map_err(|_| "无法保存自动同步设置")?;
+        Ok(())
+    }
     pub fn read<T>(
         &self,
         target: &str,

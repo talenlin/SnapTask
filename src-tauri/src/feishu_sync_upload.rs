@@ -44,6 +44,30 @@ pub(crate) fn send_user_sync_update(prepared:PreparedUserSyncUpdate)->Result<(),
     send_record_update_at(&prepared.root,&prepared.config,&prepared.token,&prepared.record_id,&prepared.payload)
 }
 
+pub(crate) struct PreparedUserSyncCreate {
+    config:FeishuConfig,
+    token:String,
+    payload:Value,
+}
+pub(crate) fn prepare_user_sync_create(config:&FeishuConfig,token:&str,read:&SyncInspection,content:&Value,status:&str)->Result<PreparedUserSyncCreate,String>{
+    sync_inspect::validate_target(config)?;
+    if token.is_empty()||!read.complete||!read.read_only||read.app_id!=config.app_id||read.app_token!=config.app_token||read.table_id!=config.table_id
+        ||!read.subject_id.strip_prefix(&format!("{}:",config.app_id)).is_some_and(|v|!v.is_empty()) {return Err("飞书身份或目标未核实，不能自动新增".into());}
+    let expected=match content.get("progress").and_then(Value::as_u64){Some(0)=>"未开始",Some(100)=>"已完成",Some(1..=99)=>"进行中",_=>return Err("任务进度无效".into())};
+    if status!=expected {return Err("状态与进度不一致".into());}
+    let schema=list_field_items(config,token)?;
+    Ok(PreparedUserSyncCreate{config:config.clone(),token:token.into(),payload:sync_payload(&schema,content,status)?})
+}
+// The caller has already durably marked the create as possibly sent. Any error
+// here leaves that journal uncertain, including a lost response or missing ID.
+pub(crate) fn send_user_sync_create(prepared:PreparedUserSyncCreate)->Result<String,String>{
+    let response=client()?.post(format!("{API_ROOT}/bitable/v1/apps/{}/tables/{}/records",prepared.config.app_token,prepared.config.table_id))
+        .bearer_auth(&prepared.token).json(&prepared.payload).send()
+        .map_err(|_|"新增请求结果未确认，已停止自动重发".to_string())?;
+    let data:RecordMutationData=parse_api_response(response,"新增任务")?;
+    data.record.map(|r|r.record_id).filter(|id|!id.is_empty()).ok_or("新增响应没有记录编号，已停止自动重发".into())
+}
+
 fn allowed_target(config:&FeishuConfig)->bool {
     #[cfg(any(feature="feishu-direct-sync-ui-acceptance",all(test,feature="feishu-direct-account-acceptance")))]
     {return config.app_id=="cli_0000000000000003" && config.app_token=="Example00000000000000000007" && config.table_id=="tbl0000000000001";}

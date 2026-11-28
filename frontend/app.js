@@ -1,7 +1,7 @@
 const invoke = window.__TAURI__?.core?.invoke;
 const listen = window.__TAURI__?.event?.listen;
 const appWindow = window.__TAURI__?.window?.getCurrentWindow();
-let formalFloatingWrites = false;
+let formalFloatingWrites = null;
 
 const app = document.getElementById('app');
 const panel = document.getElementById('panel');
@@ -224,6 +224,12 @@ async function refreshPendingWriteSummary(onlineText = '') {
   applyPendingWriteSummary(summary, onlineText);
   return summary;
 }
+async function refreshFloatingOutboxStatus() {
+  if (activeTaskSource !== 'feishu') return;
+  const queue = await call('get_floating_sync_status');
+  if (queue.attention > 0) setSyncState('pending', `${queue.attention} 项飞书写入待核实 · 本地已保存`);
+  else if (queue.pending > 0) setSyncState('pending', `${queue.pending} 项本地修改待飞书同步`);
+}
 
 async function syncFromSource(silent = false) {
   if (syncInFlight) return syncInFlight;
@@ -255,6 +261,7 @@ async function performSourceSync(silent) {
     const result = await call('sync_active_tasks');
     await refreshTasks();
     const afterQueue = await refreshPendingWriteSummary(syncedTaskStatus(sourceLabel, result));
+    await refreshFloatingOutboxStatus();
     const syncedQueued = Math.max(0, (beforeQueue.pending || 0) - (afterQueue.pending || 0) - (afterQueue.conflict || 0) - (afterQueue.uncertain || 0));
     if (!silent) showToast(syncedQueued > 0
       ? `已同步 ${syncedQueued} 项离线记录，并刷新「${result.sourceName}」`
@@ -451,7 +458,7 @@ function renderMatch(result) {
   const datePart = plannedDateChangeRequested
     ? plannedDateEditor(selectedPlannedDate, true, result.task.plannedDate || '')
     : result.task.plannedDate ? `<p class="planned-date-readonly">计划完成：${escapeHtml(formatPlannedDate(result.task.plannedDate))} · 保持不变</p>` : '';
-  analysisResult.innerHTML = `<h3>将更新「${escapeHtml(result.task.title)}」</h3><p>${result.task.progress}% → ${result.next_progress}%</p>${analysisMeta(result)}${rollback}${complete}${datePart}<div class="result-actions"><button class="secondary-button" data-action="correct" type="button">不是这个任务</button><button class="secondary-button" data-action="cancel" type="button">修改</button><button class="primary-button" data-action="confirm" type="button" ${plannedDateChangeRequested && !selectedPlannedDate ? 'disabled' : ''}>确认写入</button></div>`;
+  analysisResult.innerHTML = `<h3>将更新「${escapeHtml(result.task.title)}」</h3><p>${result.task.progress}% → ${result.next_progress}%</p>${analysisMeta(result)}${rollback}${complete}${datePart}<div class="result-actions"><button class="secondary-button" data-action="correct" type="button">不是这个任务</button><button class="secondary-button" data-action="cancel" type="button">修改</button><button class="primary-button" data-action="confirm" type="button" ${plannedDateChangeRequested && !selectedPlannedDate ? 'disabled' : ''}>${activeTaskSource === 'feishu' ? '保存到本地' : '确认写入'}</button></div>`;
 }
 
 function renderAmbiguous(result) {
@@ -470,7 +477,7 @@ function renderTemporary(result) {
   plannedDateChangeRequested = true;
   selectedPlannedDate = extractExplicitPlannedDate(workInput.value);
   const learned = result.analysis_source === 'habit';
-  analysisResult.innerHTML = `<h3>将新增临时任务</h3><label class="temporary-title-field"><span>任务名称</span><input id="temporaryTitleInput" type="text" maxlength="40" value="${escapeHtml(temporaryTitle)}" /></label><label class="temporary-title-field temporary-detail-field"><span>任务详情（可修改）</span><textarea id="temporaryDetailInput" maxlength="240" placeholder="补充工作范围、交付物或下一步">${escapeHtml(temporaryDetail)}</textarea></label><p>进度 ${result.next_progress}%</p>${analysisMeta(result)}${plannedDateEditor(selectedPlannedDate, false)}<div class="candidate-list quadrant-list">${Object.entries(labels).map(([key, label]) => `<button class="candidate-button" data-quadrant="${key}" type="button" aria-pressed="${String(selectedQuadrant === key)}">${label}</button>`).join('')}</div>${learned ? '' : taskTypeLearningControl(temporaryTitle, false, result.suggested_phrase)}<div class="result-actions"><button class="secondary-button" data-action="cancel" type="button">修改描述</button><button class="primary-button" data-action="confirm" type="button" ${selectedQuadrant ? '' : 'disabled'}>确认新增</button></div>`;
+  analysisResult.innerHTML = `<h3>将新增临时任务</h3><label class="temporary-title-field"><span>任务名称</span><input id="temporaryTitleInput" type="text" maxlength="40" value="${escapeHtml(temporaryTitle)}" /></label><label class="temporary-title-field temporary-detail-field"><span>任务详情（可修改）</span><textarea id="temporaryDetailInput" maxlength="240" placeholder="补充工作范围、交付物或下一步">${escapeHtml(temporaryDetail)}</textarea></label><p>进度 ${result.next_progress}%</p>${analysisMeta(result)}${plannedDateEditor(selectedPlannedDate, false)}<div class="candidate-list quadrant-list">${Object.entries(labels).map(([key, label]) => `<button class="candidate-button" data-quadrant="${key}" type="button" aria-pressed="${String(selectedQuadrant === key)}">${label}</button>`).join('')}</div>${learned ? '' : taskTypeLearningControl(temporaryTitle, false, result.suggested_phrase)}<div class="result-actions"><button class="secondary-button" data-action="cancel" type="button">修改描述</button><button class="primary-button" data-action="confirm" type="button" ${selectedQuadrant ? '' : 'disabled'}>${activeTaskSource === 'feishu' ? '保存到本地' : '确认新增'}</button></div>`;
 }
 
 function analysisMeta(result) {
@@ -540,6 +547,10 @@ async function analyze(event) {
 
 async function confirm() {
   if ((!selectedTaskId && !selectedQuadrant) || writeInFlight) return;
+  if (activeTaskSource === 'feishu' && formalFloatingWrites === null) {
+    showToast('正在确认飞书本地写入模式，请稍后重试');
+    return;
+  }
   const submittedSource = typeof activeTaskSource !== 'undefined' ? activeTaskSource : null;
   const submittedSourceName = activeSourceName();
   const button = analysisResult.querySelector('[data-action="confirm"]');
@@ -609,6 +620,17 @@ async function confirm() {
     validate();
     if (result.queued) {
       editingQueueId = null;
+      if (submittedSource === 'feishu') {
+        await refreshTasks();
+        setSyncState('pending', '已存本地 · 待后台同步飞书');
+        showToast(result.habitWarning
+          ? `任务已存本地；习惯保存失败：${result.habitWarning}`
+          : `已保存「${result.task?.title || '任务'}」到本地，飞书将在后台同步`, {
+          undoable: Boolean(result.undoReceipt),
+          onUndo: result.undoReceipt ? () => undoLatest(result.undoReceipt) : null
+        });
+        return;
+      }
       const summary = await refreshPendingWriteSummary();
       setSyncState('offline', `离线，${summary.pending} 项待同步`);
       showToast('当前无法连接 WPS，已安全加入待同步队列');
@@ -678,7 +700,7 @@ async function confirm() {
     writeInFlight = false;
     if (!analysisResult.hidden) {
       button.disabled = false;
-      button.textContent = selectedTaskId === 'temporary' || !selectedTaskId ? '确认新增' : '确认写入';
+      button.textContent = activeTaskSource === 'feishu' ? '保存到本地' : selectedTaskId === 'temporary' || !selectedTaskId ? '确认新增' : '确认写入';
     }
   }
 }
@@ -686,14 +708,14 @@ async function confirm() {
 async function undoLatest(receipt = null) {
   try {
     const sourceName = activeSourceName();
-    setSyncState('pending', `正在撤销${sourceName}写入…`);
+    setSyncState('pending', receipt?.local ? '正在撤销本地修改…' : `正在撤销${sourceName}写入…`);
     const formal = typeof formalFloatingWrites !== 'undefined' && formalFloatingWrites && activeTaskSource === 'feishu';
     if (receipt && !formal) throw new Error('数据源已变化，旧撤销入口已失效');
     if (formal && !receipt) throw new Error('缺少本次写入的撤销凭据，请先只读核实');
     const result = await call(formal ? 'undo_floating_feishu_write' : 'undo_latest', formal ? {receipt} : undefined);
     await refreshTasks();
-    if (result.undone) setSyncState('online', `${sourceName}撤销已回读确认`);
-    showToast(result.undone ? `已在${sourceName}撤销「${result.taskTitle}」` : '没有可撤销的云端写入');
+    if (result.undone) setSyncState(receipt?.local ? 'pending' : 'online', receipt?.local ? '本地修改已撤销' : `${sourceName}撤销已回读确认`);
+    showToast(result.undone ? `${receipt?.local ? '已撤销本地任务' : `已在${sourceName}撤销`}「${result.taskTitle}」` : '没有可撤销的写入');
   } catch (error) {
     setSyncState('pending', `撤销未确认，请核对${activeSourceName()}`);
     showToast(`撤销失败：${String(error)}`);
@@ -1475,9 +1497,9 @@ async function testFeishuConnection() {
   button.textContent = '读取中…';
   try {
     const result = await call('test_feishu_connection');
-    document.getElementById('feishuConfigBadge').textContent = formalFloatingWrites ? '可确认提交' : result.writeReady ? '隔离验收' : '读取就绪';
+    document.getElementById('feishuConfigBadge').textContent = formalFloatingWrites ? '本地优先' : result.writeReady ? '隔离验收' : '读取就绪';
     document.getElementById('feishuConfigHelp').textContent = formalFloatingWrites
-      ? `已识别 ${result.taskCount} 条记录；浮窗提交前会核对授权账号和目标表，并弹出本次操作确认。读取成功不代表飞书已授予写权限，仍需表格编辑权限；不会自动写入。`
+      ? `已识别 ${result.taskCount} 条记录；浮窗确认后先保存本地，随后后台核对授权账号、目标表和云端版本并上传。写入结果不明时暂停重发。`
       : result.writeReady
       ? `已识别 ${result.taskCount} 条记录和 ${result.fields.length} 个字段；仅指定测试表允许写入与撤销，正式版仍保持只读。`
       : `已识别 ${result.taskCount} 条记录和 ${result.fields.length} 个字段；新增、更新与撤销逻辑待当前连接完成真实写入验收后启用。`;
@@ -1872,6 +1894,29 @@ if (listen) {
     await refreshTasks();
     const label = event.payload.source === 'feishu' ? '飞书' : 'WPS';
     await refreshPendingWriteSummary(syncedTaskStatus(label, event.payload));
+    await refreshFloatingOutboxStatus();
+  });
+  listen('floating-sync-complete', async () => {
+    await refreshTasks();
+    setSyncState('online', '本地修改已同步到飞书');
+    await refreshFloatingOutboxStatus();
+  });
+  listen('floating-sync-attention', async event => {
+    await refreshFloatingOutboxStatus();
+    const queue = await call('get_floating_sync_status').catch(() => null);
+    if (queue?.attention > 0) showToast('飞书写入结果或云端版本需要核实；本地修改已保留，后台不会重发', {
+      persistent: true,
+      actionLabel: '只读核实',
+      onAction: async () => {
+        try {
+          const result = await call('reconcile_floating_feishu_write');
+          await refreshTasks();
+          await refreshFloatingOutboxStatus();
+          showToast(result.message, { persistent: true });
+        } catch (error) { showToast(`核实未完成：${String(error)}`, { persistent: true }); }
+      }
+    });
+    console.warn('飞书后台同步暂停:', event.payload);
   });
   listen('pending-writes-changed', event => applyPendingWriteSummary(event.payload));
   listen('task-sync-failed', async event => {

@@ -49,7 +49,7 @@ async function operation(command,args,success,close=false) {
     if(!invoke) throw new Error('请从应用打开本地工作台；浏览器预览不保存任务。');
     const updated=await invoke(command,args);
     snapshot=command==='local_snapshot'?updated:{...updated,feishuReadonlyEnabled:snapshot.feishuReadonlyEnabled,feishuPairingSaveEnabled:snapshot.feishuPairingSaveEnabled}; loaded=true;
-    $('storage-note').textContent=`${snapshot.demoMode?'隔离示例工作台；示例不是个人真实任务。':'本地工作台；不会自动导入或同步云端任务。'} 数据保存于：${snapshot.databasePath}。关闭后仍会保留。`;
+    $('storage-note').textContent=`${snapshot.demoMode?'隔离示例工作台；示例不是个人真实任务。':'任务先保存到本地；飞书后台上传可在同步设置开启，云端任务不会自动导入。'} 数据保存于：${snapshot.databasePath}。关闭后仍会保留。`;
     if(close==='move') { $('move-panel').close(); pendingMove=null; }
     else if(close) $('editor').close(); render(); message(success);
     if(command==='local_save_task')document.dispatchEvent(new Event('local-task-saved'));
@@ -139,6 +139,12 @@ const syncPreview=initSyncPreview({
   inspectionLabel:faultLab?'本机合成检查（不是飞书账号）':'真实只读检查',
   onSynced:result=>{snapshot={...result,feishuReadonlyEnabled:snapshot.feishuReadonlyEnabled,feishuPairingSaveEnabled:snapshot.feishuPairingSaveEnabled};render();},
 });
+window.__TAURI__?.event?.listen?.('local-auto-sync-complete',event=>{
+  message(`后台已核实同步 ${event.payload} 项任务到飞书`);
+}).catch(()=>{});
+window.__TAURI__?.event?.listen?.('local-auto-sync-attention',event=>{
+  message(`后台同步已暂停：${String(event.payload)}`,true);
+}).catch(()=>{});
 const imeApi=initImeApi({
   invoke,listen:window.__TAURI__?.event?.listen,
   getTasks:()=>snapshot.tasks,

@@ -87,7 +87,7 @@
           <button id="onboardingRepairConnectionButton" class="secondary-button full-button" type="button" hidden>检查已有连接（高级）</button>
           <button id="onboardingRetrySyncButton" class="secondary-button full-button" type="button" hidden>重试读取云端任务（浮窗）</button>
           <button id="onboardingFinishButton" class="primary-button full-button" type="button" hidden>进入本地任务工作台</button>
-          <p id="onboardingWriteNotice" class="form-help" hidden>飞书连接已保存，不代表本地工作台已同步。在工作台中开启云端访问后，先预览差异，再确认同步；不会自动导入或覆盖本地任务。</p>
+          <p id="onboardingWriteNotice" class="form-help" hidden>飞书连接已保存，不代表本地任务已上传。工作台可以单独开启后台上传；云端任务导入仍需预览并确认，本地任务不会被自动覆盖。</p>
         </section>
       </section>
 
@@ -101,7 +101,7 @@
           </div>
           <label class="setting-field" for="activeSourceSelect"><span>数据源</span><select id="activeSourceSelect">
             <option value="wps">WPS 多维表格</option>
-            <option value="feishu">飞书多维表格（逐次确认写入）</option>
+            <option value="feishu">飞书多维表格（本地先存，后台同步）</option>
           </select></label>
           <button id="saveActiveSourceButton" class="primary-button full-button" type="button">切换数据源并同步</button>
         </section>

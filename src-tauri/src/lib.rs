@@ -24,7 +24,7 @@ use std::{
     collections::HashSet,
     fs,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Mutex,
     },
 };
@@ -59,6 +59,8 @@ struct AppState {
     write_lock: Mutex<()>,
     feishu_auth_flow: Mutex<Option<FeishuAuthFlow>>,
     floating: floating_feishu::State,
+    local_auto_sync_requested: AtomicBool,
+    floating_sync_requested: AtomicBool,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -1201,6 +1203,12 @@ fn list_task_candidates(state: tauri::State<'_, AppState>) -> Result<Vec<Task>, 
         .map_err(|_| "本地数据锁异常".to_string())?
         .list_task_candidates(50)
 }
+#[tauri::command]
+fn get_floating_sync_status(state:tauri::State<'_,AppState>)->Result<storage::floating_local::FloatingOutboxStatus,String>{
+    let storage=state.storage.lock().map_err(|_|"本地任务繁忙")?;
+    if active_task_source(&storage)?!="feishu" {return Ok(storage::floating_local::FloatingOutboxStatus{pending:0,attention:0});}
+    storage.floating_local_status(&local_feishu_target_key(&local_feishu_target(&storage)?))
+}
 
 #[tauri::command]
 fn remember_task_mapping(
@@ -1691,9 +1699,17 @@ fn local_feishu_target(storage: &Storage) -> Result<FeishuConfig, String> {
 struct FeishuConnectionChange(AppHandle);
 impl FeishuConnectionChange {
     fn new(app: AppHandle) -> Result<Self,String> {
-        app.state::<local_workbench::LocalWorkspaceState>().begin_feishu_change()?;
-        let _ = app.emit("feishu-connection-changed", ());
-        Ok(Self(app))
+        let local=app.state::<local_workbench::LocalWorkspaceState>();
+        local.begin_feishu_change()?;
+        let change=Self(app.clone());
+        local.set_automatic_scope(None)?;
+        if let Ok(storage)=change.0.state::<AppState>().storage.lock() {
+            if let Ok(config)=local_feishu_target(&storage) {
+                let _=local.cloud_access.set_auto_enabled(&local_feishu_target_key(&config),false);
+            }
+        }
+        let _ = change.0.emit("feishu-connection-changed", ());
+        Ok(change)
     }
 }
 impl Drop for FeishuConnectionChange {
@@ -1715,6 +1731,7 @@ struct LocalFeishuAccessStatus {
     configured: bool,
     enabled: bool,
     write_enabled: bool,
+    auto_sync_enabled: bool,
     account_verified: bool,
 }
 fn local_feishu_access_status(config: FeishuConfig, local: &local_workbench::LocalWorkspaceState) -> Result<LocalFeishuAccessStatus,String> {
@@ -1722,7 +1739,43 @@ fn local_feishu_access_status(config: FeishuConfig, local: &local_workbench::Loc
     let target_key = local_feishu_target_key(&config);
     let enabled = configured && local.cloud_access.enabled(&target_key)?;
     // Process capability for individually confirmed uploads, not proof of platform permission.
-    Ok(LocalFeishuAccessStatus { target_key, app_id:config.app_id, app_token:config.app_token, table_id:config.table_id, configured, enabled, write_enabled:configured&&enabled, account_verified:false })
+    let auto_sync_enabled = enabled && local.cloud_access.auto_enabled(&target_key)?;
+    Ok(LocalFeishuAccessStatus { target_key, app_id:config.app_id, app_token:config.app_token, table_id:config.table_id, configured, enabled, write_enabled:configured&&enabled, auto_sync_enabled, account_verified:false })
+}
+pub(crate) fn request_local_auto_sync(app:&AppHandle) {
+    app.state::<AppState>().local_auto_sync_requested.store(true,Ordering::Release);
+}
+#[tauri::command]
+fn local_auto_sync_status(window:WebviewWindow,app:AppHandle)->Result<local_workbench::AutoStatus,String>{
+    if window.label()!="local-workbench" {return Err("请从本地工作台查看同步状态".into());}
+    app.state::<local_workbench::LocalWorkspaceState>().automatic_sync_status()
+}
+#[tauri::command]
+async fn set_local_feishu_auto_sync(window:WebviewWindow,app:AppHandle,target_key:String,enabled:bool)->Result<LocalFeishuAccessStatus,String> {
+    if window.label()!="local-workbench" {return Err("请从本地工作台设置自动同步".into());}
+    tauri::async_runtime::spawn_blocking(move||{
+        let state=app.state::<AppState>();
+        let local=app.state::<local_workbench::LocalWorkspaceState>();
+        let config=local_feishu_target(&*state.storage.lock().map_err(|_|"本地设置繁忙")?)?;
+        if local_feishu_target_key(&config)!=target_key {return Err("飞书目标已变化，请重新检查连接".into());}
+        if enabled {
+            if !feishu::user_authorized_for_app(&config.app_id) {return Err("请先连接此飞书应用的用户账号".into());}
+            // A full user-scoped read must succeed before this target is allowed to auto-upload.
+            with_local_feishu_inspection(&app,&target_key,None,|local,_,inspection,_,_|{
+                if !inspection.complete||!inspection.read_only {return Err("飞书记录尚未核实完整".into());}
+                local.set_automatic_scope(Some(&inspection))
+            })?;
+            if let Err(error)=local.cloud_access.set_auto_enabled(&target_key,true) {
+                let _=local.set_automatic_scope(None);
+                return Err(error);
+            }
+        } else {
+            local.cloud_access.set_auto_enabled(&target_key,false)?;
+            local.set_automatic_scope(None)?;
+        }
+        if enabled {request_local_auto_sync(&app);}
+        local_feishu_access_status(config,&local)
+    }).await.map_err(|_|"自动同步设置未完成".to_string())?
 }
 #[tauri::command]
 async fn get_local_feishu_access(window: WebviewWindow, app: AppHandle) -> Result<LocalFeishuAccessStatus,String> {
@@ -1743,6 +1796,13 @@ async fn set_local_feishu_access(window: WebviewWindow, app: AppHandle, target_k
         let config=local_feishu_target(&*state.storage.lock().map_err(|_|"本地设置繁忙")?)?;
         if local_feishu_target_key(&config)!=target_key { return Err("飞书目标已变化，请重新查看连接后确认".into()); }
         if enabled && (config.app_id.is_empty()||config.app_token.is_empty()||config.table_id.is_empty()) { return Err("请先在设置中保存飞书连接；仍可离线使用".into()); }
+        if !enabled {
+            // Revoking cloud access also revokes background upload. Do not leave an
+            // active local scope that could queue edits while access is off and
+            // silently upload them if the read switch is turned on again.
+            local.cloud_access.set_auto_enabled(&target_key,false)?;
+            local.set_automatic_scope(None)?;
+        }
         local.cloud_access.set_enabled(&target_key,enabled)?;
         local_feishu_access_status(config,&local)
     }).await.map_err(|_|"云端访问设置未完成".to_string())?
@@ -1770,6 +1830,74 @@ fn with_local_feishu_inspection<T>(app:&AppHandle,target_key:&str,expected_conte
         if local_feishu_target_key(&current)!=target_key { return Err("飞书目标在检查期间变化，旧结果已作废，请重新检查".into()); }
         action(&local,&config,inspection,version,&token)
         })
+}
+fn run_local_feishu_auto_sync(app:&AppHandle)->Result<usize,String> {
+    if !floating_feishu::enabled(&app.config().identifier) {return Ok(0);}
+    let state=app.state::<AppState>();
+    let local=app.state::<local_workbench::LocalWorkspaceState>();
+    let config=local_feishu_target(&*state.storage.lock().map_err(|_|"本地设置繁忙")?)?;
+    let target=local_feishu_target_key(&config);
+    if !local.cloud_access.auto_enabled(&target)? {return Ok(0);}
+    let creations=with_local_feishu_inspection(app,&target,None,|local,config,inspection,_,_|{
+        local_workbench::LocalWorkspaceState::verify_feishu_inspection(config,&inspection)?;
+        local.queued_automatic_creates(&inspection)
+    })?;
+    let mut completed=0;
+    for creation in creations {
+        let result=with_local_feishu_inspection(app,&target,None,|local,config,inspection,version,token|{
+            if !local.queued_automatic_creates(&inspection)?.iter().any(|item|item.local_id()==creation.local_id()) {return Ok(None);}
+            let prepared=feishu::prepare_user_sync_create(config,token,&inspection,&creation.content()?,creation.status())?;
+            if !local.claim_automatic_create(&creation)? {return Ok(None);}
+            let send=local.with_feishu_context(version,||Ok(feishu::send_user_sync_create(prepared)));
+            let cloud_id=match send {
+                Ok(Ok(id))=>id,
+                Ok(Err(error))=>return Err(error),
+                Err(error)=>{local.automatic_create_unsent(creation.local_id(),&error)?;return Err(error);}
+            };
+            local.automatic_create_cloud_id(creation.local_id(),&cloud_id)?;
+            let fresh=feishu::inspect_sync_with_user_token(config,token,storage::unix_now().saturating_mul(1000))?;
+            if local.finish_automatic_create(&creation,&fresh)? {Ok(Some(()))}
+            else {Err("飞书新增已送达，但读回内容未核实；已停止自动重发".into())}
+        });
+        match result {
+            Ok(Some(()))=>completed+=1,
+            Ok(None)=>{},
+            Err(error)=>{let _=app.emit("local-auto-sync-attention",error);return Ok(completed);}
+        }
+    }
+    let candidates=with_local_feishu_inspection(app,&target,None,|local,config,inspection,_,_|{
+        local.automatic_upload_candidates(config,&inspection)
+    })?;
+    for candidate in candidates {
+        if !local.cloud_access.auto_enabled(&target)? {break;}
+        let result=with_local_feishu_inspection(app,&target,None,|local,config,inspection,version,token|{
+            // Every item gets a fresh remote read and comparison. Old previews carry no authority.
+            let current=local.automatic_upload_candidates(config,&inspection)?;
+            if !current.iter().any(|item|item.local_id==candidate.local_id && item.cloud_id==candidate.cloud_id) {return Ok(None);}
+            let input=local_workbench::FormalUploadInput{context_version:version,confirm_overwrite:true,upload:current.into_iter().find(|item|item.local_id==candidate.local_id&&item.cloud_id==candidate.cloud_id).ok_or("任务版本已变化")?};
+            let op=local.begin_feishu_upload(config,&inspection,&input)?;
+            let prepared=match feishu::prepare_user_sync_update(config,token,&inspection,&op.record_id,&op.content,&op.status){
+                Ok(p)=>p,Err(e)=>{local.cancel_feishu_unsent(&op.id)?;return Err(format!("自动同步未发送：{e}"));}
+            };
+            local.dispatch_feishu_upload(version,&op.id,||feishu::send_user_sync_update(prepared))?;
+            let read=storage::unix_now().checked_mul(1000).and_then(|now|feishu::inspect_sync_with_user_token(config,token,now).ok());
+            Ok(Some(local.finish_feishu_upload(&op.id,read.as_ref())?))
+        });
+        match result {
+            Ok(Some(summary)) if summary.state=="completed"=>completed+=1,
+            Ok(Some(summary))=>{
+                let _=app.emit("local-auto-sync-attention",format!("{} 的飞书写入结果待核实，已停止后续自动上传",summary.local_id));
+                break;
+            }
+            Ok(None)=>{},
+            Err(error)=>{
+                let _=app.emit("local-auto-sync-attention",error);
+                break;
+            }
+        }
+    }
+    if completed>0 {let _=app.emit("local-auto-sync-complete",completed);}
+    Ok(completed)
 }
 #[tauri::command]
 async fn inspect_local_feishu_sync(window: WebviewWindow, app: AppHandle, target_key:String) -> Result<local_workbench::FormalPairingPreview,String> {
@@ -2600,6 +2728,7 @@ where
 
 #[tauri::command]
 fn confirm_update(
+    app:AppHandle,
     state: tauri::State<'_, AppState>,
     input: ConfirmInput,
     habit: Option<HabitLearningInput>,
@@ -2630,6 +2759,9 @@ fn confirm_update(
         }
     }
     if source == "feishu" {
+        if floating_feishu::enabled(&app.config().identifier) {
+            return Err("请从浮窗本地保存入口提交飞书任务；未发送云端写入".into());
+        }
         return confirm_feishu_update(&state, input, habit, replaces_queue_id);
     }
     let config = {
@@ -3116,6 +3248,28 @@ pub fn run() {
                 write_lock: Mutex::new(()),
                 feishu_auth_flow: Mutex::new(None),
                 floating: floating_feishu::State::open(data_dir.join("floating-feishu.sqlite3")).map_err(std::io::Error::other)?,
+                local_auto_sync_requested: AtomicBool::new(true),
+                floating_sync_requested: AtomicBool::new(true),
+            });
+
+            let auto_app=app.handle().clone();
+            std::thread::spawn(move||{
+                let mut last=std::time::Instant::now()-std::time::Duration::from_secs(5*60);
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(5));
+                    let state=auto_app.state::<AppState>();
+                    let local_requested=state.local_auto_sync_requested.swap(false,Ordering::AcqRel);
+                    let floating_requested=state.floating_sync_requested.swap(false,Ordering::AcqRel);
+                    let requested=local_requested||floating_requested;
+                    if !requested && last.elapsed()<std::time::Duration::from_secs(5*60) {continue;}
+                    last=std::time::Instant::now();
+                    if let Err(error)=run_local_feishu_auto_sync(&auto_app) {
+                        let _=auto_app.emit("local-auto-sync-attention",error);
+                    }
+                    if let Err(error)=floating_feishu::flush_local(&auto_app) {
+                        let _=auto_app.emit("floating-sync-attention",error);
+                    }
+                }
             });
 
             let sync_app = app.handle().clone();
@@ -3230,6 +3384,8 @@ pub fn run() {
             reconcile_local_feishu_batch,
             get_local_feishu_access,
             set_local_feishu_access,
+            set_local_feishu_auto_sync,
+            local_auto_sync_status,
             local_workbench::local_save_task,
             local_workbench::local_move_task,
             local_workbench::local_set_trashed,
@@ -3255,6 +3411,7 @@ pub fn run() {
             hide_window,
             list_task_sources,
             list_tasks,
+            get_floating_sync_status,
             floating_tasks::get_floating_task_view,
             floating_tasks::hide_floating_task,
             floating_tasks::show_hidden_floating_tasks,

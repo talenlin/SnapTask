@@ -17,6 +17,8 @@ pub use batch::{BatchInput, BatchSummary};
 pub(super) use batch::BatchChoice;
 #[path = "local_workbench_upload.rs"]
 mod upload;
+#[path = "local_workbench_auto.rs"]
+pub(crate) mod auto;
 pub use upload::UploadSummary;
 pub(crate) use upload::WorkOperation;
 pub(super) use upload::{
@@ -27,7 +29,7 @@ pub(super) use upload::{
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Scope {
+pub(crate) struct Scope {
     platform: Platform,
     subject_id: String,
     space_id: String,
@@ -335,6 +337,29 @@ fn linked_comparisons(
     Ok(result)
 }
 
+// Only a linked task with a verified baseline and an unchanged cloud version may
+// be uploaded unattended. Unlinked, cloud-only, ambiguous and conflict rows stay manual.
+pub(super) fn automatic_upload_candidates(
+    c: &Connection,
+    local: &[LocalTask],
+    inspection: &crate::feishu::SyncInspection,
+) -> Result<Vec<DownloadInput>, String> {
+    if !inspection.complete || !inspection.read_only { return Err("飞书读取不完整，已暂停自动同步".into()); }
+    let links = existing_links(c, &scope_from_inspection(inspection))?;
+    let comparisons = linked_comparisons(local, inspection, &links)?;
+    Ok(comparisons.into_iter().filter(|item| item.status == "localChanged")
+        .filter_map(|item| Some(DownloadInput {
+            local_id: item.local_id,
+            cloud_id: item.cloud_id,
+            subject_id: item.subject_id,
+            expected_local_revision: item.local_revision,
+            expected_local_modified_at: item.local_modified_at,
+            expected_cloud_modified_at: item.cloud_modified_at,
+            expected_cloud_fields: item.expected_cloud_fields,
+        }))
+        .take(20).collect())
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DownloadInput {
@@ -573,7 +598,7 @@ pub struct SavePairingResult {
     cloud_record_changed: bool,
 }
 
-fn scope_from_inspection(inspection: &crate::feishu::SyncInspection) -> Scope {
+pub(crate) fn scope_from_inspection(inspection: &crate::feishu::SyncInspection) -> Scope {
     Scope {
         platform: Platform::Feishu,
         subject_id: inspection.subject_id.clone(),
@@ -765,6 +790,7 @@ pub(super) fn initialize(c: &Connection) -> Result<(), String> {
         local_id TEXT NOT NULL REFERENCES local_tasks(id) ON DELETE CASCADE,cloud_id TEXT NOT NULL,
         data TEXT NOT NULL,PRIMARY KEY(connection_id,local_id),UNIQUE(connection_id,cloud_id));").map_err(error)?;
     upload::initialize(c)?;
+    auto::initialize(c)?;
     batch::initialize(c)
 }
 fn valid_scope(scope: &Scope) -> bool {

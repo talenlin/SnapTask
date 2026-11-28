@@ -16,6 +16,7 @@ mod csv_export;
 pub use csv_export::CsvExport;
 #[path = "local_workbench_sync.rs"]
 mod sync_preview;
+pub(crate) use sync_preview::auto::AutoStatus;
 pub use sync_preview::{BatchInput, BatchSummary, PairingPreview, SavePairingResult, SyncDemo, UploadSummary};
 pub(crate) use sync_preview::WorkOperation;
 #[cfg(feature = "local-sync-fault-ui-acceptance")]
@@ -102,9 +103,9 @@ pub struct FormalBatchImportInput {
 #[derive(Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 pub struct FormalUploadInput {
-    pub context_version: u64,
-    pub confirm_overwrite: bool,
-    pub upload: sync_preview::DownloadInput,
+    pub(crate) context_version: u64,
+    pub(crate) confirm_overwrite: bool,
+    pub(crate) upload: sync_preview::DownloadInput,
 }
 #[derive(Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
@@ -185,7 +186,7 @@ impl LocalWorkspaceState {
             feishu_pairing_save_enabled: false,
         }
     }
-    fn verify_feishu_inspection(
+    pub(crate) fn verify_feishu_inspection(
         expected: &crate::feishu::FeishuConfig,
         inspection: &crate::feishu::SyncInspection,
     ) -> Result<(), String> {
@@ -209,6 +210,31 @@ impl LocalWorkspaceState {
     pub(crate) fn preview_feishu_connection(&self, expected: &crate::feishu::FeishuConfig, inspection: crate::feishu::SyncInspection) -> Result<PairingPreview,String> {
         Self::verify_feishu_inspection(expected,&inspection)?;
         self.with(|db| sync_preview::pairing_preview(&db.connection,&db.snapshot()?.tasks,inspection))
+    }
+    pub(crate) fn automatic_upload_candidates(&self, expected:&crate::feishu::FeishuConfig, inspection:&crate::feishu::SyncInspection) -> Result<Vec<sync_preview::DownloadInput>,String> {
+        Self::verify_feishu_inspection(expected,inspection)?;
+        self.with(|db| sync_preview::automatic_upload_candidates(&db.connection,&db.snapshot()?.tasks,inspection))
+    }
+    pub(crate) fn set_automatic_scope(&self,inspection:Option<&crate::feishu::SyncInspection>)->Result<(),String>{
+        self.with(|db|sync_preview::auto::set_scope(&db.connection,inspection))
+    }
+    pub(crate) fn queued_automatic_creates(&self,inspection:&crate::feishu::SyncInspection)->Result<Vec<sync_preview::auto::AutoCreate>,String>{
+        self.with(|db|sync_preview::auto::queued(&db.connection,&sync_preview::scope_from_inspection(inspection)))
+    }
+    pub(crate) fn claim_automatic_create(&self,intent:&sync_preview::auto::AutoCreate)->Result<bool,String>{
+        self.with(|db|sync_preview::auto::claim(&mut db.connection,intent))
+    }
+    pub(crate) fn automatic_create_unsent(&self,id:&str,reason:&str)->Result<(),String>{
+        self.with(|db|sync_preview::auto::unsent(&db.connection,id,reason))
+    }
+    pub(crate) fn automatic_create_cloud_id(&self,id:&str,cloud_id:&str)->Result<(),String>{
+        self.with(|db|sync_preview::auto::cloud_id(&db.connection,id,cloud_id))
+    }
+    pub(crate) fn finish_automatic_create(&self,intent:&sync_preview::auto::AutoCreate,read:&crate::feishu::SyncInspection)->Result<bool,String>{
+        self.with(|db|sync_preview::auto::finish(&mut db.connection,intent,read))
+    }
+    pub(crate) fn automatic_sync_status(&self)->Result<AutoStatus,String>{
+        self.with(|db|sync_preview::auto::status(&db.connection))
     }
     pub(crate) fn begin_feishu_change(&self) -> Result<(),String> {
         let mut context=self.feishu_context.lock().map_err(|_|"飞书连接状态繁忙")?;
@@ -778,6 +804,7 @@ impl LocalWorkspace {
         after.revision = next_revision(&tx)?;
         after.content_modified_at = Some(content_now()?);
         put(&tx, &after)?;
+        if before.is_none() {sync_preview::auto::capture_new(&tx,&after)?;}
         log(
             &tx,
             &before,
@@ -1301,30 +1328,41 @@ pub fn local_reconcile_isolated_feishu_upload() -> Result<(), String> {
 
 #[tauri::command]
 pub fn local_save_task(
+    app:AppHandle,
     state: State<'_, LocalWorkspaceState>,
     input: SaveTask,
 ) -> Result<Snapshot, String> {
-    state.with(|db| db.save(input))
+    let result=state.with(|db| db.save(input))?;
+    crate::request_local_auto_sync(&app);
+    Ok(result)
 }
 #[tauri::command]
 pub fn local_move_task(
+    app:AppHandle,
     state: State<'_, LocalWorkspaceState>,
     input: MoveTask,
 ) -> Result<Snapshot, String> {
-    state.with(|db| db.move_task(input))
+    let result=state.with(|db| db.move_task(input))?;
+    crate::request_local_auto_sync(&app);
+    Ok(result)
 }
 #[tauri::command]
 pub fn local_set_trashed(
+    app:AppHandle,
     state: State<'_, LocalWorkspaceState>,
     id: String,
     revision: i64,
     trashed: bool,
 ) -> Result<Snapshot, String> {
-    state.with(|db| db.trash(&id, revision, trashed))
+    let result=state.with(|db| db.trash(&id, revision, trashed))?;
+    crate::request_local_auto_sync(&app);
+    Ok(result)
 }
 #[tauri::command]
-pub fn local_undo(state: State<'_, LocalWorkspaceState>) -> Result<Snapshot, String> {
-    state.with(|db| db.undo())
+pub fn local_undo(app:AppHandle,state: State<'_, LocalWorkspaceState>) -> Result<Snapshot, String> {
+    let result=state.with(|db| db.undo())?;
+    crate::request_local_auto_sync(&app);
+    Ok(result)
 }
 
 pub use ime::ImeApiState;
@@ -1351,11 +1389,18 @@ pub fn local_preview_restore(
 }
 #[tauri::command]
 pub fn local_confirm_restore(
+    app:AppHandle,
     state: State<'_, LocalWorkspaceState>,
     request_id: String,
     confirm_replace: bool,
 ) -> Result<RestoreResult, String> {
-    backup::confirm(&state, &request_id, confirm_replace)
+    let restored=backup::confirm(&state, &request_id, confirm_replace)?;
+    if let Ok(settings)=app.state::<crate::AppState>().storage.lock() {
+        if let Ok(config)=crate::local_feishu_target(&settings) {
+            let _=state.cloud_access.set_auto_enabled(&crate::local_feishu_target_key(&config),false);
+        }
+    }
+    Ok(restored)
 }
 #[tauri::command]
 pub fn local_cancel_restore(
