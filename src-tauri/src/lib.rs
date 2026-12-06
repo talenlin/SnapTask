@@ -1742,7 +1742,7 @@ fn local_feishu_access_status(config: FeishuConfig, local: &local_workbench::Loc
     let auto_sync_enabled = enabled && local.cloud_access.auto_enabled(&target_key)?;
     Ok(LocalFeishuAccessStatus { target_key, app_id:config.app_id, app_token:config.app_token, table_id:config.table_id, configured, enabled, write_enabled:configured&&enabled, auto_sync_enabled, account_verified:false })
 }
-pub(crate) fn request_local_auto_sync(app:&AppHandle) {
+pub(crate) fn request_local_auto_sync<R: tauri::Runtime>(app:&tauri::AppHandle<R>) {
     app.state::<AppState>().local_auto_sync_requested.store(true,Ordering::Release);
 }
 #[tauri::command]

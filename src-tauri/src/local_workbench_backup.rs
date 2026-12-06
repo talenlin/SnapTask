@@ -35,6 +35,11 @@ struct ImeOperation {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AgentCompletion {
+    idem_key:String, id:String, request:String, result:String, task_id:String, created_at:i64,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Backup {
     format: String,
     version: u32,
@@ -45,6 +50,8 @@ struct Backup {
     activities: Vec<Activity>,
     #[serde(default)]
     ime_operations: Vec<ImeOperation>,
+    #[serde(default)]
+    agent_completions: Vec<AgentCompletion>,
 }
 pub(super) struct PreparedRestore {
     request_id: String,
@@ -121,12 +128,12 @@ fn validate_task(t: &LocalTask) -> Result<(), String> {
 }
 impl Backup {
     fn validate(&self) -> Result<(), String> {
-        if self.format != FORMAT || ![1, 2, 3].contains(&self.version) {
+        if self.format != FORMAT || ![1, 2, 3, 4].contains(&self.version) {
             return Err("不是本地工作台备份，或备份版本暂不支持".into());
         }
         if !(0..=253402300799).contains(&self.created_at)
             || self.tasks.len() > 10000
-            || self.history.len() > 50000 || self.activities.len()>50000 || self.ime_operations.len()>50000
+            || self.history.len() > 50000 || self.activities.len()>50000 || self.ime_operations.len()>50000 || self.agent_completions.len()>50000
         {
             return Err("备份大小或记录数量超出支持范围".into());
         }
@@ -186,6 +193,18 @@ impl Backup {
                 ||o.progress_after.is_some_and(|p|!(0..=100).contains(&p))
                 ||serde_json::from_str::<serde_json::Value>(&o.result).is_err()
             {return Err("备份含无效的输入法操作记录".into());}
+        }
+        let mut agent_ids=std::collections::HashSet::new();
+        let mut agent_keys=std::collections::HashSet::new();
+        for a in &self.agent_completions {
+            if !agent_ids.insert(&a.id)||!agent_keys.insert(&a.idem_key)
+                ||!a.id.starts_with("agt_")||!tasks.contains_key(&a.task_id)
+                ||a.request.len()>4096||a.result.len()>4096
+                ||serde_json::from_str::<serde_json::Value>(&a.request).is_err()
+                ||serde_json::from_str::<serde_json::Value>(&a.result).is_err()
+                ||a.created_at<=0 {
+                return Err("备份含无效的 Agent 完成纪要".into());
+            }
         }
         Ok(())
     }
@@ -262,14 +281,21 @@ fn capture(c: &Connection) -> Result<Backup, String> {
             .map(|r|r.map_err(error)).collect::<Result<Vec<_>,_>>()?;
         rows
     } else {Vec::new()};
+    let agent_completions=if has_table("local_agent_completions")? {
+        let mut statement=c.prepare("SELECT idem_key,id,request,result,task_id,created_at FROM local_agent_completions ORDER BY created_at,id").map_err(error)?;
+        let rows=statement.query_map([],|r|Ok(AgentCompletion{idem_key:r.get(0)?,id:r.get(1)?,request:r.get(2)?,result:r.get(3)?,task_id:r.get(4)?,created_at:r.get(5)?}))
+            .map_err(error)?.map(|r|r.map_err(error)).collect::<Result<Vec<_>,_>>()?;
+        rows
+    } else {Vec::new()};
     let backup = Backup {
         format: FORMAT.into(),
-        version: 3,
+        version: 4,
         created_at: now()?,
         tasks,
         history,
         activities,
         ime_operations,
+        agent_completions,
     };
     backup.validate()?;
     Ok(backup)
@@ -394,6 +420,7 @@ impl LocalWorkspace {
         tx.execute("DELETE FROM local_tasks", []).map_err(error)?;
         tx.execute("DELETE FROM local_task_activity", []).map_err(error)?;
         tx.execute("DELETE FROM local_ime_operations", []).map_err(error)?;
+        tx.execute("DELETE FROM local_agent_completions", []).map_err(error)?;
         // Links/baselines are not in task backups. A restore cannot reuse old approvals.
         tx.execute("DELETE FROM local_sync_connections", [])
             .map_err(error)?;
@@ -413,6 +440,10 @@ impl LocalWorkspace {
         for o in &prepared.backup.ime_operations {
             tx.execute("INSERT INTO local_ime_operations(idem_key,id,text,mode,status,reason,task_id,activity_description,progress_after,result,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
                 params![o.idem_key,o.id,o.text,o.mode,o.status,o.reason,o.task_id,o.activity_description,o.progress_after,o.result,o.created_at]).map_err(error)?;
+        }
+        for a in &prepared.backup.agent_completions {
+            tx.execute("INSERT INTO local_agent_completions(idem_key,id,request,result,task_id,created_at) VALUES(?1,?2,?3,?4,?5,?6)",
+                params![a.idem_key,a.id,a.request,a.result,a.task_id,a.created_at]).map_err(error)?;
         }
         // Acceptance-only proof of a legitimate disconnected state, in the same
         // transaction as replacement. Never restore connections or approvals.
@@ -577,6 +608,29 @@ mod tests {
         LocalWorkspace::open(Path::new(":memory:")).unwrap()
     }
     #[test]
+    fn agent_completion_survives_backup_and_retry_after_restore() {
+        let mut source=db();
+        let request:super::super::agent::Completion=serde_json::from_value(serde_json::json!({
+            "source":"codex","title":"通用验收任务","summary":"已完成本地验收。",
+            "externalTaskId":"backup-run-1"
+        })).unwrap();
+        let first=source.ingest_completion("backup-agent-key-001",request).unwrap();
+        let backup=source.export_document().unwrap();
+        assert_eq!(backup.version,4);
+        assert_eq!(backup.agent_completions.len(),1);
+        let mut target=db();
+        let (prepared,_)=target.prepare_document(backup,"agent-backup.json".into()).unwrap();
+        let protection=directory();
+        target.replace_document(&prepared,&protection).unwrap();
+        let retry:super::super::agent::Completion=serde_json::from_value(serde_json::json!({
+            "source":"codex","title":"通用验收任务","summary":"已完成本地验收。",
+            "externalTaskId":"backup-run-1"
+        })).unwrap();
+        assert_eq!(target.ingest_completion("backup-agent-key-001",retry).unwrap(),first);
+        assert_eq!(target.snapshot().unwrap().tasks.len(),1);
+        cleanup(protection);
+    }
+    #[test]
     fn ime_activity_and_pending_review_survive_full_backup_restore() {
         let mut source=db();
         let mut seed=input(None,60);seed.title="资料核对任务".into();source.save(seed).unwrap();
@@ -585,7 +639,7 @@ mod tests {
         source.ingest_utterance("backup-pending-key-01",super::super::ime::Utterance{
             text:"今日完成另一项任务".into(),mode:"applyIfExact".into()}).unwrap();
         let backup=source.export_document().unwrap();
-        assert_eq!(backup.version,3);
+        assert_eq!(backup.version,4);
         assert_eq!(backup.activities.len(),1);
         assert_eq!(backup.ime_operations.len(),2);
         let mut target=db();
@@ -1013,7 +1067,7 @@ mod tests {
         let mut db = db();
         let t = db.save(input(None, 25)).unwrap().tasks.remove(0);
         let backup = db.export_document().unwrap();
-        assert_eq!(backup.version, 3);
+        assert_eq!(backup.version, 4);
         db.connection
             .execute(
                 "INSERT INTO local_sync_connections VALUES('id','feishu','subject','app','table')",
@@ -1111,7 +1165,7 @@ mod tests {
         assert!(Backup::parse(b"not json").is_err());
         assert!(Backup::parse(&vec![b' '; MAX_BYTES + 1]).is_err());
         let mut bad = backup.clone();
-        bad.version = 4;
+        bad.version = 5;
         assert!(bad.validate().is_err());
         let mut bad = backup.clone();
         bad.tasks.push(bad.tasks[0].clone());

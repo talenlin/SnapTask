@@ -77,11 +77,12 @@
   <dialog id="shortcut-panel" aria-labelledby="shortcut-title">
     <div class="dialog-head"><div><p class="eyebrow">本地工作台</p><h2 id="shortcut-title">设置</h2></div><button id="shortcut-close" type="button">关闭</button></div>
     <section class="appearance-settings" aria-label="外观设置"><h3>外观主题</h3><label>配色<select data-theme-select><option value="dark">石墨蓝 · 默认深色</option><option value="light">瓷白蓝 · 可选浅色</option></select></label><p data-theme-status role="status"></p><p class="hint">工作台和任务浮窗共用此选择；与下方快捷键草稿分别保存，不影响任务或同步设置。</p></section>
-    <section class="appearance-settings" aria-label="输入法接口设置">
-      <h3>输入法接口</h3><p class="hint">默认关闭。开启后只接收本机请求，先更新本地任务；如果另外开启了飞书后台上传，符合条件的任务会随后同步。</p>
+    <section class="appearance-settings" aria-label="本机接口设置">
+      <h3>本机 API · 输入法与 Agent</h3><p class="hint">默认关闭，只接收本机请求。Codex、DSH 等工具可提交完成纪要；先写入本地任务，已开启的飞书后台上传随后处理。</p>
       <div class="dialog-actions"><button id="ime-toggle" type="button">开启接口</button><button id="ime-rotate" type="button" disabled>重新生成令牌</button></div>
       <p id="ime-status" role="status"></p><p id="ime-address" class="hint"></p>
-      <label id="ime-token-wrap" hidden>连接令牌（仅此次显示，请复制到输入法）<textarea id="ime-token" readonly rows="2" spellcheck="false"></textarea></label>
+      <p class="hint">Agent 接口：POST /v1/agent-completions。请为每次完成使用固定的请求编号，重试不会重复记任务。</p>
+      <label id="ime-token-wrap" hidden>连接令牌（仅此次显示，请妥善保存到调用工具）<textarea id="ime-token" readonly rows="2" spellcheck="false"></textarea></label>
       <h4>待确认输入</h4><div id="ime-reviews"></div>
     </section>
     <p class="hint">仅在此工作台窗口内生效。视图切换仅限主视图，输入框、弹窗或拖动中不切换；输入框保留文字撤销。Tab、Enter、Esc 等标准导航键不改动。设置不包含在任务备份中。</p>

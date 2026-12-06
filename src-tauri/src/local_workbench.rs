@@ -7,6 +7,8 @@ use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
 mod backup;
 #[path = "local_workbench_ime.rs"]
 pub(crate) mod ime;
+#[path = "local_workbench_agent.rs"]
+mod agent;
 pub use backup::{ExportResult, RestorePreview, RestoreResult};
 #[path = "local_workbench_moves.rs"]
 mod moves;
@@ -626,6 +628,7 @@ impl LocalWorkspace {
             CREATE TABLE IF NOT EXISTS local_history(id INTEGER PRIMARY KEY AUTOINCREMENT,task_id TEXT NOT NULL,before_data TEXT NOT NULL,after_data TEXT NOT NULL,label TEXT NOT NULL,undone INTEGER NOT NULL DEFAULT 0);").map_err(error)?;
         sync_preview::initialize(&connection)?;
         ime::initialize(&connection)?;
+        agent::initialize(&connection)?;
         Ok(Self {
             connection,
             path: path.to_path_buf(),

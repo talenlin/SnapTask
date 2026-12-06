@@ -17,7 +17,11 @@ Thumbs.db
 .env.*
 /docs/
 /scripts/
+!/scripts/
+/scripts/*
+!/scripts/post-agent-completion.ps1
 /wps/
 /*.md
 !/README.md
+!/AGENT-COMPLETION-API.md
 !/GITHUB-PUBLISH-GATE.md

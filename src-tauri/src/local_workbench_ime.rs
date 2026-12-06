@@ -940,7 +940,7 @@ fn handle<R: tauri::Runtime>(
         let id = &path["/v1/operations/".len()..];
         let result = app
             .state::<LocalWorkspaceState>()
-            .with(|db| db.ime_operation(id));
+            .with(|db| db.ime_operation(id).and_then(|v| if v.is_some() { Ok(v) } else { db.agent_operation(id) }));
         match result {
             Ok(Some(v)) => send(&mut stream, 200, v),
             Ok(None) => send(&mut stream, 404, json!({"code":"not_found"})),
@@ -948,7 +948,7 @@ fn handle<R: tauri::Runtime>(
         }
         return;
     }
-    if method != "POST" || path != "/v1/utterances" {
+    if method != "POST" || !["/v1/utterances", "/v1/agent-completions"].contains(&path.as_str()) {
         send(&mut stream, 404, json!({"code":"not_found"}));
         return;
     }
@@ -967,6 +967,24 @@ fn handle<R: tauri::Runtime>(
     let keys = get("idempotency-key");
     if keys.len() != 1 {
         send(&mut stream, 400, json!({"code":"invalid_request"}));
+        return;
+    }
+    if path == "/v1/agent-completions" {
+        let request: super::agent::Completion = match serde_json::from_slice(&body) {
+            Ok(v) => v,
+            Err(_) => { send(&mut stream,400,json!({"code":"invalid_request"})); return; }
+        };
+        let result=app.state::<LocalWorkspaceState>().with(|db|db.ingest_completion(keys[0],request));
+        match result {
+            Ok(value)=>{
+                let _=app.emit_to("local-workbench","local-ime-changed",());
+                crate::request_local_auto_sync(app);
+                send(&mut stream,200,value);
+            }
+            Err(e) if e=="idempotency_conflict"=>send(&mut stream,409,json!({"code":e})),
+            Err(e) if ["invalid_completion","task_not_found","task_trashed","task_mismatch","detail_too_long"].contains(&e.as_str())=>send(&mut stream,400,json!({"code":e})),
+            Err(_)=>send(&mut stream,503,json!({"code":"workspace_unavailable"})),
+        }
         return;
     }
     let request: Utterance = match serde_json::from_slice(&body) {

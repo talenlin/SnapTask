@@ -9,7 +9,7 @@ export function initImeApi({invoke,listen,getTasks,onChanged}) {
       $('ime-toggle').textContent=enabled?'关闭接口':'开启接口';
       $('ime-address').textContent=info.address?`本机地址：${info.address}`:'接口未开启';
       $('ime-rotate').disabled=!enabled;
-      status(info.error|| (enabled?'接口已开启；令牌只在生成时显示。':'接口关闭，输入法无法连接。'),!!info.error);
+      status(info.error|| (enabled?'接口已开启；令牌只在生成时显示。':'接口关闭，外部工具无法连接。'),!!info.error);
       await refreshReviews();
     } catch(error){status(String(error),true);}
   }
@@ -23,13 +23,13 @@ export function initImeApi({invoke,listen,getTasks,onChanged}) {
     try {const result=await invoke('local_ime_set_enabled',{enabled:!enabled});enabled=result.enabled;
       $('ime-toggle').textContent=enabled?'关闭接口':'开启接口';$('ime-address').textContent=result.address?`本机地址：${result.address}`:'接口未开启';
       $('ime-rotate').disabled=!enabled;showToken(result.token);
-      status(enabled?'接口已开启。将本机地址与连接令牌配置到输入法。':'接口已关闭。');
+      status(enabled?'接口已开启。将本机地址与连接令牌配置到输入法或 Agent。':'接口已关闭。');
     } catch(error){status(String(error),true);}finally{$('ime-toggle').disabled=false;}
   };
   $('ime-rotate').onclick=async()=>{
-    if(!window.confirm('重新生成令牌后，输入法中保存的旧令牌立即失效。继续吗？'))return;
+    if(!window.confirm('重新生成令牌后，外部工具中保存的旧令牌立即失效。继续吗？'))return;
     $('ime-rotate').disabled=true;showToken('');
-    try{const result=await invoke('local_ime_rotate_token');showToken(result.token);status('新令牌已生成。请更新输入法设置。');}
+    try{const result=await invoke('local_ime_rotate_token');showToken(result.token);status('新令牌已生成。请更新调用工具的设置。');}
     catch(error){status(String(error),true);}finally{$('ime-rotate').disabled=false;}
   };
   async function refreshReviews(){
