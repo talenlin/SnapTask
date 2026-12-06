@@ -6,7 +6,7 @@ SnapTask 是一款面向 Windows 的本地优先任务工作台。用桌面浮�
 
 > SnapTask is a local-first Windows task workbench with quick capture, visual progress tracking, and optional background Feishu uploads.
 
-[下载 Windows 安装版或免安装版](https://github.com/talenlin/SnapTask/releases/tag/v0.2.3-rc.2) · 当前为 0.2.3 预发布版
+[下载 Windows 安装版或免安装版](https://github.com/talenlin/SnapTask/releases/tag/v0.2.3-rc.3) · 当前为 0.2.3 预发布版
 
 ## 界面预览
 
