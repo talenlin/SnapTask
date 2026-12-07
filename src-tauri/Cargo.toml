@@ -1,5 +1,6 @@
 [package]
 name = "snaptask"
+default-run = "snaptask"
 version = "0.2.3"
 description = "SnapTask: a local-first Windows task workbench with quick capture and optional Feishu sync"
 authors = ["SnapTask contributors"]
@@ -27,6 +28,7 @@ local-main-flow-ui-acceptance = []
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 rfd = "0.15"
 tauri = { version = "2.11.6", features = ["tray-icon"] }

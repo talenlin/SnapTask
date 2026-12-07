@@ -6,7 +6,7 @@ SnapTask 是一款面向 Windows 的本地优先任务工作台。用桌面浮�
 
 > SnapTask is a local-first Windows task workbench with quick capture, visual progress tracking, and optional background Feishu uploads.
 
-[下载 Windows 安装版或免安装版](https://github.com/talenlin/SnapTask/releases/tag/v0.2.3-rc.3) · 当前为 0.2.3 预发布版
+[下载 Windows 安装版、免安装版或本机 CLI](https://github.com/talenlin/SnapTask/releases/tag/v0.2.3-rc.4) · 当前为 0.2.3 预发布版
 
 ## 界面预览
 
@@ -22,6 +22,7 @@ SnapTask 是一款面向 Windows 的本地优先任务工作台。用桌面浮�
 - **飞书同步**：浮窗修改排队后台上传；本地工作台可对指定连接开启后台上传。新任务加入持久队列，已关联任务在云端原版本未变化时上传。云端导入本地仍需预览和确认；冲突或结果无法核实时暂停自动写入。
 - **按需使用**：本地任务不依赖飞书或 WPS；WPS 集成保留为后续完善项。
 - **Agent 完成纪要**：启用本机 API 后，Codex、DSH 等工具可在任务完成时提交标题与纪要；本地保存并按已开启的飞书后台上传设置处理。
+- **本机 CLI**：`snaptask-cli.exe` 可从 Windows 凭据库读取接口令牌；让 harness 调用命令即可，不必把令牌写进提示词。
 
 ## 使用方式
 
@@ -44,7 +45,7 @@ flowchart TD
 3. 需要飞书同步时，在设置中先打开飞书确认登录身份，再生成并打开授权链接。授权完成后可一键创建空白个人任务空间，或连接已有多维表格。在工作台的“飞书同步”中开启云端访问，再开启一次“后台上传”；之后本地修改自动排队上传，不会再次询问任务类型。把飞书记录导入本地仍需在同步面板预览并确认。
 4. 在“备份与恢复”中导出本地备份，妥善保存备份文件。
 
-需要让 Codex 或 DSH 自动记下完成纪要时，在“设置 → 本机 API · 输入法与 Agent”开启接口，并把[完成纪要接口说明](AGENT-COMPLETION-API.md)中的调用脚本配置到 harness 的任务成功结束动作。接口需由 harness 主动调用；重复请求使用同一编号，不会产生重复任务。
+需要让 Codex 或 DSH 自动记下完成纪要时，在“设置 → 本机 API · 输入法与 Agent”开启接口，并把[完成纪要接口说明](AGENT-COMPLETION-API.md)中的 CLI 命令配置到 harness 的任务成功结束动作。接口需由 harness 主动调用；重复请求使用同一编号，不会产生重复任务。
 
 飞书连接请使用飞书个人或企业身份，豆包账号不适用于当前创建流程。SnapTask 的用户授权请求用于复制任务模板以及访问多维表格；飞书自动创建的智能体应用可能另带消息、通讯录等预置权限。授权前请在飞书页面核对实际清单，并在开发者后台的“权限与范围”中检查应用已开通的权限。实际权限取决于飞书页面及账号配置。
 

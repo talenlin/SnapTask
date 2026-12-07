@@ -6,7 +6,26 @@ Codex、DSH 等工具完成一项工作后，可以把标题和完成纪要提�
 
 在工作台“设置 → 本机 API · 输入法与 Agent”点击“开启接口”，保存仅显示一次的连接令牌。旧令牌丢失时可在这里重新生成。监听地址仅为 `127.0.0.1`，关闭接口即停止监听。不要把令牌放在仓库、任务纪要或聊天记录里。
 
-把令牌放入运行 harness 的用户环境变量 `SNAPTASK_API_TOKEN`。本机脚本从 SnapTask 的地址发现文件读取动态端口；应用必须处于运行状态。
+推荐使用独立的 `snaptask-cli.exe`。它从当前 Windows 用户的凭据库读取令牌，从 SnapTask 的地址发现文件读取动态端口；无需把令牌粘贴给 harness。应用必须处于运行状态。
+
+## 推荐：本机 CLI
+
+安装版会把 `snaptask-cli.exe` 放在 SnapTask 安装目录；免安装版可下载包含两个 EXE 的 ZIP。也可单独下载 CLI，放到固定目录。请在 harness 中使用 CLI 的绝对路径。先运行 `snaptask-cli.exe status`；它只核对本机 API 与令牌，不增加任务。
+
+完成一项工作时运行：
+
+```powershell
+snaptask-cli.exe complete --source codex --event-id '本次任务的稳定编号' `
+  --title '整理发布说明' --summary '完成使用说明；本地构建通过。'
+```
+
+也可使用 `--summary-file <UTF-8 文件>` 或 `--summary-stdin`，避免长纪要出现在进程命令行中。更新已有任务时添加 `--task-id <SnapTask 本地任务 ID>`；不确定任务 ID 时不要猜测。`--event-id` 必须对同一完成事件保持不变；CLI 由 `source + event-id` 生成幂等键。同编号却传入不同纪要会被拒绝。
+
+可直接放入 Codex 或 DSH 长期指令的规则：
+
+> 每完成一项任务，在给用户最终回复前，调用本机 `snaptask-cli.exe complete`。传入你的名称作为 `--source`、本次任务稳定编号作为 `--event-id`、简短标题和包含成果、验证、遗留事项的纪要。失败、中止或仍需用户操作的任务不要标为完成。提交失败时保留原编号和内容以便核对或重试，并如实告知用户。CLI 成功仅表示 SnapTask 本地保存，不代表飞书已同步。不要读取、输出或传递 API 令牌。
+
+CLI 是提交工具；仍需把这条规则配置到 harness 的长期指令或任务成功结束动作中，SnapTask 不会自行感知外部任务的结束。
 
 ## 提交
 
@@ -27,9 +46,9 @@ Codex、DSH 等工具完成一项工作后，可以把标题和完成纪要提�
 
 成功响应包含 `operationId`、本地 `task.id`、`action` (`created` 或 `updated`)。可用 `GET /v1/operations/{operationId}` 核对提交结果。响应中的 `cloudSync: handledByExistingSettings` 只表示沿用现有同步设置，不代表云端已写入。飞书状态请在工作台查看。
 
-## PowerShell 调用示例
+## 旧式 PowerShell 脚本
 
-`scripts/post-agent-completion.ps1` 根据 `source + externalTaskId` 生成固定请求编号。重试同一完成事件时，务必沿用相同标题和纪要。
+`scripts/post-agent-completion.ps1` 保留给无法运行 CLI 的集成，需自行提供环境变量 `SNAPTASK_API_TOKEN`。根据 `source + externalTaskId` 生成固定请求编号；重试同一完成事件时，务必沿用相同标题和纪要。
 
 ```powershell
 $env:SNAPTASK_API_TOKEN = '<从 SnapTask 设置中取得的令牌>'
